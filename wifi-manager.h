@@ -22,6 +22,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "esp_smartconfig.h"
@@ -78,6 +80,14 @@ class WifiManager {
     static constexpr auto TAG = "WIFI";
 
 public:
+    enum class Status {
+        NotStarted,
+        Ready,
+        Connecting,
+        Connected,
+        Reconnecting,
+        Provisioning
+    };
 
 /**
  * @brief Construct the WifiManager and initialize WiFi stack.
@@ -192,6 +202,16 @@ public:
  */
     wifi_ap_record_t getAPInfo() const;
 
+/**
+ * @brief Get the current Wi-Fi status.
+ *
+ * Returns the status currently tracked by this WifiManager instance.
+ * The status is updated as Wi-Fi events are handled.
+ *
+ * @return Current WifiManager::Status.
+ */
+    Status getStatus() const;
+
   protected:
 
 /**
@@ -303,6 +323,9 @@ public:
     void onGotIp(const ip_event_got_ip_t& evt);
 
   private:
+
+    std::atomic<Status> status{Status::NotStarted};
+
 /**
  * @brief Pointer to the STA (Station) network interface.
  *
@@ -387,6 +410,8 @@ WifiManager::~WifiManager() {
     const auto err = esp_wifi_stop();
     if (err != ESP_ERR_WIFI_NOT_STARTED && err != ESP_OK) ESP_ERROR_CHECK( err );
 
+    status = Status::NotStarted;
+
     ESP_ERROR_CHECK( esp_wifi_deinit() );
 
     vSemaphoreDelete(semIP);
@@ -409,6 +434,8 @@ void WifiManager::begin() {
     ESP_ERROR_CHECK( esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, eventHandler, this) );
     ESP_ERROR_CHECK( esp_event_handler_register(SC_EVENT, SC_EVENT_GOT_SSID_PSWD, eventHandler, this) );
     ESP_ERROR_CHECK( esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, eventHandler, this) );
+
+    status = Status::Ready;
 }
 
 void WifiManager::connect() {
@@ -434,10 +461,10 @@ void WifiManager::clearCredentials() {
 
     const auto err = esp_wifi_stop();
     if (err == ESP_ERR_WIFI_NOT_STARTED) {
-      ESP_ERROR_CHECK(esp_wifi_restore());
+        ESP_ERROR_CHECK(esp_wifi_restore());
     } else if (err == ESP_OK) {
-      ESP_ERROR_CHECK(esp_wifi_restore());
-      ESP_ERROR_CHECK(esp_wifi_start());
+        ESP_ERROR_CHECK(esp_wifi_restore());
+        ESP_ERROR_CHECK(esp_wifi_start());
     } else ESP_ERROR_CHECK(err);
 
     ESP_LOGI(TAG, "WiFi credentials erased.");
@@ -456,6 +483,10 @@ wifi_ap_record_t WifiManager::getAPInfo() const {
     return ap_record;
 }
 
+WifiManager::Status WifiManager::getStatus() const {
+    return status.load();  
+}
+
 void WifiManager::startSmartConfig() {
     ESP_LOGI(TAG, "Starting SmartConfig");
     ESP_ERROR_CHECK( esp_smartconfig_set_type(SC_TYPE_ESPTOUCH) );
@@ -471,10 +502,10 @@ void WifiManager::onStaStart() {
 
     // Note: ESP_ERR_WIFI_SSID is almost never returned in practice
     if (err == ESP_ERR_WIFI_SSID) {
-      ESP_LOGE(TAG, "Error connecting: No SSID defined!");
-      startSmartConfig();
+        ESP_LOGE(TAG, "Error connecting: No SSID defined!");
+        startSmartConfig();
     } else
-      ESP_ERROR_CHECK(err);
+        ESP_ERROR_CHECK(err);
 }
 
 void WifiManager::onStaDisconnected(const wifi_event_sta_disconnected_t& evt) {
@@ -515,21 +546,25 @@ void WifiManager::eventHandler(void* arg, esp_event_base_t event_base, int32_t e
 
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
         ESP_LOGI(TAG, "WIFI Station Start event");
+        instance.status = Status::Connecting;
         instance.onStaStart();
     }
     else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
         ESP_LOGI(TAG, "STA disconnected event");
+        instance.status = Status::Reconnecting;
         instance.onStaDisconnected(*static_cast<const wifi_event_sta_disconnected_t*>(data));
     }
     else if (event_base == SC_EVENT && event_id == SC_EVENT_GOT_SSID_PSWD) {
         ESP_LOGI(TAG, "Got SSID and password event");
+        instance.status = Status::Connected;
         instance.onGotSsidPass(*static_cast<const smartconfig_event_got_ssid_pswd_t*>(data));
     }
     else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         ESP_LOGI(TAG, "Got IP event");
+        instance.status = Status::Provisioning;
         instance.onGotIp(*static_cast<const ip_event_got_ip_t*>(data));
     }
     else {
-      ESP_LOGW(TAG, "Unattended event!");
+        ESP_LOGW(TAG, "Unattended event!");
     }
 }
