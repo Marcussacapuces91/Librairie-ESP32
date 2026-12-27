@@ -556,12 +556,12 @@ void WifiManager::eventHandler(void* arg, esp_event_base_t event_base, int32_t e
     }
     else if (event_base == SC_EVENT && event_id == SC_EVENT_GOT_SSID_PSWD) {
         ESP_LOGI(TAG, "Got SSID and password event");
-        instance.status = Status::Connected;
+        instance.status = Status::Connecting;
         instance.onGotSsidPass(*static_cast<const smartconfig_event_got_ssid_pswd_t*>(data));
     }
     else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         ESP_LOGI(TAG, "Got IP event");
-        instance.status = Status::Provisioning;
+        instance.status = Status::Connected;
         instance.onGotIp(*static_cast<const ip_event_got_ip_t*>(data));
     }
     else {
