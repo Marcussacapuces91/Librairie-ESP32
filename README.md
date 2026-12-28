@@ -22,45 +22,95 @@ Ensemble de composants C++ modernes et entièrement RAII destinés à simplifier
 
 ## WiFi Manager
 
-[wifi-manager.h](https://github.com/Marcussacapuces91/Librairie-ESP32/blob/main/wifi-manager.h) est un contrôleur WiFi moderne et entièrement RAII conçu pour l’ESP32 en mode **STA**, avec prise en charge automatique de la connexion, de la récupération d’IP et de la gestion des événements. Il encapsule la logique du WiFi et réduit les risques de fuite de ressources ou de code de connexion répétitif.
+[**wifi-manager.h**](https://github.com/Marcussacapuces91/Librairie-ESP32/blob/main/wifi-manager.h) est un composant C++20 destiné à simplifier la gestion de la connectivité WiFi des microcontrôleurs ESP32 sous ESP-IDF 6.x.
 
-### Caractéristiques principales
+Il encapsule les API natives d'ESP-IDF dans une classe orientée objet, selon le principe RAII (*Resource Acquisition Is Initialization*), afin de faciliter l'initialisation, la connexion, la supervision et la libération des ressources réseau.
 
-- **RAII complet** : initialisation automatique du stack WiFi dans le constructeur, nettoyage dans le destructeur.  
-- **Événementiel** : tous les événements WiFi sont gérés via des méthodes virtuelles protégées, surchargeables dans les classes dérivées.  
-- **SmartConfig automatique** : bascule vers ESP‑Touch après 3 échecs de connexion.  
-- **Thread-safe** : synchronisation via sémaphores FreeRTOS.
+Son architecture volontairement légère s'appuie directement sur la boucle événementielle d'ESP-IDF et les mécanismes de synchronisation FreeRTOS, sans introduire de tâche dédiée ni de machine à états complexe.
+
+### Principales caractéristiques
+
+- **Deux modes de connexion :**
+  - **Automatique** : utilisation de la dernière configuration WiFi enregistrée en mémoire non volatile (NVS).
+  - **Explicite** : connexion à partir d'un SSID, d'un mot de passe et d'un seuil minimal de sécurité fournis par l'application.
+- **Persistance différée des identifiants** : les nouveaux paramètres sont initialement conservés en RAM, puis enregistrés en NVS uniquement après l'obtention d'une adresse IP.
+- **Gestion événementielle** : traitement des événements WiFi et IP par des méthodes virtuelles, permettant de personnaliser le comportement par héritage.
+- **Reconnexion automatique** : jusqu'à trois tentatives supplémentaires en cas de déconnexion, avant de signaler un échec.
+- **Connexion synchrone ou asynchrone** : démarrage non bloquant et possibilité d'attendre l'acquisition d'une adresse IP avec un délai configurable.
+- **Supervision de l'état** : consultation du statut de connexion et des informations réseau (adresse IP, passerelle, point d'accès).
+- **Gestion RAII des ressources** : initialisation explicite et nettoyage automatique des ressources détenues par le composant.
+- **Synchronisation FreeRTOS** : utilisation d'un `EventGroup` et d'un mutex pour coordonner les opérations et les événements.
+
+### Philosophie de conception
+
+WiFi Manager se concentre exclusivement sur la connectivité WiFi en mode Station (STA).
+
+Les mécanismes de provisioning, tels que SmartConfig, sont volontairement exclus de son périmètre. Ils pourront être implémentés indépendamment et utiliser l'API de connexion explicite pour fournir de nouveaux identifiants.
+
+L'objectif est de proposer une abstraction **simple, réutilisable et extensible**, sans réimplémenter les services déjà fournis par ESP-IDF.
 
 ### Exemple d’utilisation
 
 ```cpp
 #include "wifi-manager.h"
 
-WifiManager wifi;
+#include "esp_event.h"
+#include "esp_log.h"
+#include "nvs_flash.h"
 
-void setup() {
+extern "C" void app_main() {
+    // Initialize NVS.
+    esp_err_t err = nvs_flash_init();
+
+    if (
+        err == ESP_ERR_NVS_NO_FREE_PAGES ||
+        err == ESP_ERR_NVS_NEW_VERSION_FOUND
+    ) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+
+    ESP_ERROR_CHECK(err);
+
+    // Initialize global network services.
+    ESP_ERROR_CHECK(esp_netif_init());
+
     ESP_ERROR_CHECK(esp_event_loop_create_default());
+
+    WifiManager wifi;
+
     wifi.begin();
 
-    // Connexion et attente d’une adresse IP (timeout 30 s par défaut)
-    auto ip_info = wifi.connectAndWaitIP();
+    // Mode 1: use stored credentials.
+    if (wifi.getStatus() == WifiManager::Status::Ready) {
+        wifi.connect();
 
-    // Informations sur l’AP connecté
-    auto ap = wifi.getAPInfo();
-}
-```
+        if (wifi.waitForIP(10000)) {
+            const auto ip = wifi.getIPInfo();
 
-### Extensibilité
+            ESP_LOGI( "APP", "Connected: " IPSTR, IP2STR(&ip.ip) );
+        } else {
+            ESP_LOGW( "APP", "Stored credentials failed" );
 
-```cpp
-class MyWifiManager : public WifiManager {
-protected:
-    void onGotIp(const ip_event_got_ip_t& evt) override {
-        WifiManager::onGotIp(evt);  // Appel du parent
-        startMyServices();          // Actions personnalisées
-        ledBlink(GREEN);            // Retour visuel
+            // Mode 2: supply new credentials.
+            const WifiManager::Credentials credentials{
+                .ssid = "MonReseau",
+                .password = "MonMotDePasse",
+                .minAuthMode = WIFI_AUTH_WPA2_PSK
+            };
+
+            wifi.connect(credentials);
+
+            if (wifi.waitForIP(30000)) {
+                ESP_LOGI( "APP", "New credentials validated" );
+            } else {
+                ESP_LOGE( "APP", "Connection failed" );
+            }
+        }
     }
-};
+
+    // Continue application execution...
+}
 ```
 
 ---
